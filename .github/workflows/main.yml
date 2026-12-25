@@ -1,0 +1,346 @@
+name: Compilar LQO para Windows (.exe)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ "v*" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Descargar código del repositorio
+        uses: actions/checkout@v4
+
+      - name: Ubicar archivos de LQO automáticamente
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $rootDir = (Get-Location).Path
+          $entry = Get-ChildItem -Recurse -Filter "LQO.py" -File | Select-Object -First 1
+          if (-not $entry) {
+            $entry = Get-ChildItem -Recurse -Filter "main.py" -File | Select-Object -First 1
+          }
+          if (-not $entry) {
+            $zips = Get-ChildItem -Recurse -Filter "*.zip" -File | Where-Object { $_.Name -notlike "LQO-Portable*" }
+            foreach ($z in $zips) {
+              Write-Host "Extrayendo archivo ZIP detectado: $($z.FullName)"
+              Expand-Archive -Path $z.FullName -DestinationPath (Join-Path $rootDir "_unzipped_lqo") -Force
+            }
+            $entry = Get-ChildItem -Recurse -Filter "LQO.py" -File | Select-Object -First 1
+            if (-not $entry) {
+              $entry = Get-ChildItem -Recurse -Filter "main.py" -File | Select-Object -First 1
+            }
+          }
+          if (-not $entry) {
+            Write-Host "Archivos encontrados en el repo:"
+            Get-ChildItem -Recurse -Depth 3 | Select-Object -ExpandProperty FullName
+            throw "No se encontró LQO.py ni main.py en el repositorio. Sube LQO.py (o el .ZIP descargado desde la app) e icon.png."
+          }
+          $projDir = $entry.Directory.FullName
+          Write-Host "Entrada detectada: $($entry.FullName)"
+          if ($projDir -ne $rootDir) {
+            Get-ChildItem -Path $projDir -Force | Where-Object { $_.Name -ne ".git" -and $_.Name -ne ".github" } | ForEach-Object {
+              Copy-Item -Path $_.FullName -Destination $rootDir -Recurse -Force
+            }
+          }
+
+          New-Item -ItemType Directory -Force -Path "assets" | Out-Null
+          $logo = Get-ChildItem -Recurse -Filter "icon.png" -File | Select-Object -First 1
+          if (-not $logo) {
+            $logo = Get-ChildItem -Recurse -Include "logo.png","lqo.png" -File | Select-Object -First 1
+          }
+          $destLogo = Join-Path $rootDir "assets/icon.png"
+          if ($logo -and ($logo.FullName -ne $destLogo)) {
+            Copy-Item -Path $logo.FullName -Destination $destLogo -Force
+            Write-Host "Logo copiado desde $($logo.FullName) a assets/icon.png"
+          }
+
+          if (-not (Test-Path "requirements.txt")) {
+            @(
+              'PySide6>=6.7.0'
+              'rdkit>=2024.3.1'
+              'Pillow>=10.3.0'
+              'requests>=2.32.0'
+              'pyinstaller>=6.9.0'
+            ) | Set-Content -Path "requirements.txt" -Encoding utf8NoBOM
+            Write-Host "requirements.txt creado automáticamente."
+          }
+
+          if (-not (Test-Path "LQO.spec")) {
+            @(
+              '# -*- mode: python ; coding: utf-8 -*-'
+              'import os'
+              'from pathlib import Path'
+              'from PyInstaller.utils.hooks import collect_submodules'
+              ''
+              'raiz = Path(os.getcwd()).resolve()'
+              'entry = raiz / "LQO.py" if (raiz / "LQO.py").exists() else raiz / "main.py"'
+              'icono_path = raiz / "assets" / "icon.ico"'
+              'icono = str(icono_path) if icono_path.exists() else None'
+              ''
+              'datas = []'
+              'assets_dir = raiz / "assets"'
+              'if assets_dir.exists():'
+              '    datas.append((str(assets_dir), "assets"))'
+              'elif (raiz / "icon.ico").exists():'
+              '    datas.append((str(raiz / "icon.ico"), "assets"))'
+              ''
+              'hidden = ['
+              '    "PySide6.QtSvg",'
+              '    "PySide6.QtSvgWidgets",'
+              '    "rdkit",'
+              '    "rdkit.Chem",'
+              '    "rdkit.Chem.AllChem",'
+              '    "rdkit.Chem.Descriptors",'
+              '    "rdkit.Chem.Draw",'
+              '    "rdkit.Chem.Draw.rdMolDraw2D",'
+              '    "rdkit.Chem.inchi",'
+              '    "rdkit.Chem.rdMolDescriptors",'
+              ']'
+              'if entry.name == "main.py" and (raiz / "lqo").exists():'
+              '    hidden += collect_submodules("lqo")'
+              ''
+              'a = Analysis('
+              '    [str(entry)],'
+              '    pathex=[str(raiz)],'
+              '    binaries=[],'
+              '    datas=datas,'
+              '    hiddenimports=hidden,'
+              '    hookspath=[],'
+              '    noarchive=False,'
+              ')'
+              'pyz = PYZ(a.pure)'
+              'exe = EXE('
+              '    pyz,'
+              '    a.scripts,'
+              '    [],'
+              '    exclude_binaries=True,'
+              '    name="LQO",'
+              '    debug=False,'
+              '    strip=False,'
+              '    upx=False,'
+              '    console=False,'
+              '    icon=icono,'
+              ')'
+              'coll = COLLECT('
+              '    exe,'
+              '    a.binaries,'
+              '    a.datas,'
+              '    strip=False,'
+              '    upx=False,'
+              '    name="LQO",'
+              ')'
+            ) | Set-Content -Path "LQO.spec" -Encoding utf8NoBOM
+            Write-Host "LQO.spec creado automáticamente."
+          }
+
+          if (-not (Test-Path "installer.iss")) {
+            @(
+              '; Instalador Inno Setup para LQO - Little- Química Orgánica'
+              '[Setup]'
+              'AppName=LQO - Química Orgánica Didáctica'
+              'AppVersion=2.0.0'
+              'AppPublisher=Kevin Ricardo Ramírez'
+              'DefaultDirName={autopf}\LQO'
+              'DefaultGroupName=LQO'
+              'SetupIconFile=assets\icon.ico'
+              'WizardImageFile=assets\wizard.bmp'
+              'WizardSmallImageFile=assets\wizard_small.bmp'
+              'OutputDir=Output'
+              'OutputBaseFilename=LQO-Setup'
+              'Compression=lzma2'
+              'SolidCompression=yes'
+              'ChangesAssociations=yes'
+              'UninstallDisplayIcon={app}\assets\icon.ico'
+              ''
+              '[Languages]'
+              'Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"'
+              ''
+              '[Tasks]'
+              'Name: "desktopicon"; Description: "Crear acceso directo en el Escritorio"; GroupDescription: "Accesos directos:"'
+              ''
+              '[Files]'
+              'Source: "dist\LQO\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs'
+              'Source: "assets\icon.ico"; DestDir: "{app}\assets"; Flags: ignoreversion'
+              ''
+              '[Icons]'
+              'Name: "{group}\LQO - Química Orgánica"; Filename: "{app}\LQO.exe"; IconFilename: "{app}\assets\icon.ico"'
+              'Name: "{group}\Desinstalar LQO"; Filename: "{uninstallexe}"'
+              'Name: "{autodesktop}\LQO"; Filename: "{app}\LQO.exe"; IconFilename: "{app}\assets\icon.ico"; Tasks: desktopicon'
+              ''
+              '[Registry]'
+              'Root: HKA; Subkey: "Software\Classes\.lqo"; ValueType: string; ValueName: ""; ValueData: "LQO.Project"; Flags: uninsdeletevalue'
+              'Root: HKA; Subkey: "Software\Classes\LQO.Project"; ValueType: string; ValueName: ""; ValueData: "Proyecto LQO de Química Orgánica"; Flags: uninsdeletekey'
+              'Root: HKA; Subkey: "Software\Classes\LQO.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\assets\icon.ico,0"'
+              'Root: HKA; Subkey: "Software\Classes\LQO.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\LQO.exe"" ""%1"""'
+              ''
+              '[Run]'
+              'Filename: "{app}\LQO.exe"; Description: "Iniciar LQO ahora"; Flags: nowait postinstall skipifsilent'
+            ) | Set-Content -Path "installer.iss" -Encoding utf8BOM
+            Write-Host "installer.iss creado automáticamente."
+          }
+
+          Write-Host "Archivos listos en raíz:"
+          Get-ChildItem -Depth 2 | Select-Object -ExpandProperty FullName
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar dependencias (PySide6, RDKit, Pillow, PyInstaller)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Generar icon.ico y marcas de agua del instalador (wizard.bmp / wizard_small.bmp)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          @(
+            'from pathlib import Path'
+            'from PIL import Image, ImageDraw'
+            ''
+            'tamanos = [(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)]'
+            'origen = Path("assets/icon.png")'
+            'if not origen.exists():'
+            '    origen = Path("icon.png")'
+            'destino = Path("assets/icon.ico")'
+            'destino.parent.mkdir(parents=True, exist_ok=True)'
+            ''
+            'if origen.exists():'
+            '    img = Image.open(origen).convert("RGBA")'
+            '    w, h = img.size'
+            '    px = img.load()'
+            '    top_cut = 0'
+            '    for y in range(int(h * 0.08)):'
+            '        vals = [(px[x,y][0]+px[x,y][1]+px[x,y][2])/3 for x in range(0, w, max(1, w//60))]'
+            '        if sum(vals)/len(vals) > 218:'
+            '            top_cut = y + 1'
+            '        else:'
+            '            break'
+            '    if 0 < top_cut < int(h * 0.08):'
+            '        img = img.crop((0, top_cut, w, h))'
+            '    w, h = img.size'
+            '    px = img.load()'
+            '    min_x, min_y, max_x, max_y = w, h, 0, 0'
+            '    found = False'
+            '    for y in range(h):'
+            '        for x in range(w):'
+            '            r, g, b, a = px[x, y]'
+            '            if a < 20 or (r > 232 and g > 226 and b > 220):'
+                '                continue'
+            '            if x < min_x: min_x = x'
+            '            if y < min_y: min_y = y'
+            '            if x > max_x: max_x = x'
+            '            if y > max_y: max_y = y'
+            '            found = True'
+            '    if found and (max_x - min_x) > w * 0.45 and (max_y - min_y) > h * 0.45:'
+            '        img = img.crop((min_x, min_y, max_x + 1, max_y + 1))'
+            '    lado = max(img.size)'
+            '    cuadro = Image.new("RGBA", (lado, lado), (0, 0, 0, 0))'
+            '    cuadro.paste(img, ((lado - img.width) // 2, (lado - img.height) // 2), img)'
+            '    cuadro.save(destino, format="ICO", sizes=tamanos)'
+            '    print("OK: assets/icon.ico creado desde", origen, "tamaño base", lado)'
+            'else:'
+            '    print("AVISO: No se encontró icon.png; se creará icono temporal LQO.")'
+            '    cuadro = Image.new("RGBA", (256, 256), (30, 11, 58, 255))'
+            '    d = ImageDraw.Draw(cuadro)'
+            '    d.rounded_rectangle([12,12,244,244], radius=42, outline=(52,211,153,255), width=10)'
+            '    d.text((96,118), "LQO", fill=(255,255,255,255))'
+            '    cuadro.save(destino, format="ICO", sizes=tamanos)'
+            ''
+            'wiz = Image.new("RGB", (164, 314), (11, 24, 23))'
+            'wd = ImageDraw.Draw(wiz)'
+            'for yy in range(314):'
+            '    t = yy / 313.0'
+            '    wd.line([(0, yy), (163, yy)], fill=(int(11 + 20 * t), int(28 - 10 * t), int(27 + 28 * t)))'
+            'wd.rectangle([0, 0, 3, 313], fill=(16, 185, 129))'
+            'wiz_rgba = wiz.convert("RGBA")'
+            'wm = cuadro.resize((180, 180), Image.Resampling.LANCZOS)'
+            'wm.putalpha(wm.split()[3].point(lambda a: int(a * 0.14)))'
+            'wiz_rgba.alpha_composite(wm, (-8, 130))'
+            'wiz_rgba.alpha_composite(cuadro.resize((118, 118), Image.Resampling.LANCZOS), (23, 52))'
+            'wd2 = ImageDraw.Draw(wiz_rgba)'
+            'wd2.text((64, 192), "LQO", fill=(236, 253, 245, 255))'
+            'wd2.text((19, 212), "Quimica Organica", fill=(52, 211, 153, 255))'
+            'wd2.text((40, 232), "ESIQIE - IPN", fill=(148, 181, 176, 255))'
+            'wiz_rgba.convert("RGB").save("assets/wizard.bmp", format="BMP")'
+            ''
+            'small_bg = Image.new("RGBA", (55, 55), (13, 26, 25, 255))'
+            'small_bg.alpha_composite(cuadro.resize((49, 49), Image.Resampling.LANCZOS), (3, 3))'
+            'small_bg.convert("RGB").save("assets/wizard_small.bmp", format="BMP")'
+            ''
+            'for p in ("assets/icon.ico", "assets/wizard.bmp", "assets/wizard_small.bmp"):'
+            '    assert Path(p).exists(), f"Falta {p}"'
+            'print("OK: icon.ico, wizard.bmp y wizard_small.bmp verificados.")'
+          ) | Set-Content -Path "_gen_assets.py" -Encoding utf8NoBOM
+          python _gen_assets.py
+          Remove-Item "_gen_assets.py" -Force
+
+      - name: Verificar sintaxis e imports de LQO
+        shell: pwsh
+        run: |
+          if (Test-Path "LQO.py") {
+            python -m py_compile LQO.py
+            Write-Host "LQO.py compilado sin errores de sintaxis."
+          } else {
+            python -m py_compile main.py
+            python -c "import inspect, lqo, lqo.core.chemistry as ch, lqo.data.curated, lqo.data.mechanisms_data as md, lqo.data.synthesis_data as sd, lqo.ui.canvas, lqo.ui.visuals, lqo.ui.main_window as mw; params=list(inspect.signature(mw.LQOMainWindow.__init__).parameters); assert 'app_icon' in params, f'Falta app_icon en {params}'; assert len(md.MECANISMOS_GRAFICOS) >= 30, 'Faltan mecanismos'; assert hasattr(ch, 'formatear_formula_html') and hasattr(ch, 'analizar_isomeros') and hasattr(sd, 'predecir_reaccion'); print('Modulos LQO OK:', len(md.MECANISMOS_GRAFICOS), 'mecanismos')"
+          }
+
+      - name: Compilar LQO.exe con PyInstaller
+        run: pyinstaller LQO.spec --clean --noconfirm
+
+      - name: Empaquetar versión portátil (ZIP)
+        shell: pwsh
+        run: Compress-Archive -Path "dist/LQO/*" -DestinationPath "LQO-Portable-Windows.zip" -Force
+
+      - name: Verificar o instalar Inno Setup 6
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "No se encontró ISCC.exe después de la instalación."
+          }
+
+      - name: Compilar instalador LQO-Setup.exe con Inno Setup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($f in @("assets/icon.ico", "assets/wizard.bmp", "assets/wizard_small.bmp")) {
+            if (-not (Test-Path $f)) {
+              throw "Falta $f antes de compilar el instalador."
+            }
+          }
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          & $iscc "installer.iss"
+
+      - name: Subir LQO.exe portátil (Artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: LQO-Portable-Windows
+          path: LQO-Portable-Windows.zip
+
+      - name: Subir instalador LQO-Setup.exe (Artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: LQO-Setup-Windows
+          path: Output/LQO-Setup.exe
+
+      - name: Publicar en Releases (solo al subir un tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            Output/LQO-Setup.exe
+            LQO-Portable-Windows.zip
